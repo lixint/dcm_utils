@@ -42,6 +42,9 @@ jobs:
             throw "dcm_utils requires Rust >= 1.94.0; got $rustVersion"
           }
 
+      - name: Generate Cargo lockfile
+        run: cargo generate-lockfile
+
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
