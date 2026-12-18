@@ -1,0 +1,99 @@
+name: Build Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-windows.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "templates/**"
+      - "tests/**"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Test and build Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Verify required Rust version
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          $rustVersion = (& rustc --version).Split(" ")[1]
+          if ([version]$rustVersion -lt [version]"1.94.0") {
+            throw "dcm_utils requires Rust >= 1.94.0; got $rustVersion"
+          }
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dcm-utils-windows-x64
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build optimized executable
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Smoke-test executable
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/dcm_utils.exe"
+          if (!(Test-Path $exe)) { throw "Missing executable: $exe" }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Version smoke test failed" }
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw "Help smoke test failed" }
+
+      - name: Package portable Windows application
+        shell: pwsh
+        run: |
+          $package = "dcm_utils-windows-x64"
+          New-Item -ItemType Directory -Force $package | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/dcm_utils.exe" "$package/"
+          Copy-Item "README.md", "README_zh.md", "LICENSE" "$package/"
+          @'
+          dcm_utils Windows x64 portable build
+
+          No Rust installation required.
+          Open PowerShell or Command Prompt in this folder and run:
+            .\dcm_utils.exe --help
+            .\dcm_utils.exe diff --dcm original.DCM --dcm modified.DCM --web
+
+          The web interface is available when the diff or diff-base
+          command is run with the --web flag.
+          See README_zh.md for more commands.
+
+          The executable was built by GitHub Actions.
+          '@ | Set-Content -Path "$package/START_HERE.txt" -Encoding utf8
+          Compress-Archive -Path $package -DestinationPath "$package.zip" -Force
+          Get-FileHash "$package.zip" -Algorithm SHA256 |
+            Format-List | Out-File "$package.sha256.txt"
+
+      - name: Upload Windows ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: dcm_utils-windows-x64
+          path: |
+            dcm_utils-windows-x64.zip
+            dcm_utils-windows-x64.sha256.txt
+          retention-days: 30
+          if-no-files-found: error
