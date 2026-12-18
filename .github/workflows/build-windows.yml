@@ -11,6 +11,7 @@ on:
       - "src/**"
       - "templates/**"
       - "tests/**"
+      - "test-dcms/**"
 
 permissions:
   contents: read
@@ -43,15 +44,27 @@ jobs:
           }
 
       - name: Generate Cargo lockfile
-        run: cargo generate-lockfile
+        shell: pwsh
+        run: |
+          if (!(Test-Path Cargo.lock)) { cargo generate-lockfile }
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: dcm-utils-windows-x64
 
+      - name: Prepare test output and verify fixtures
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force output | Out-Null
+          foreach ($fixture in @("test-dcms/test1.DCM", "test-dcms/test_sample_673.DCM")) {
+            if (!(Test-Path $fixture -PathType Leaf)) { throw "Missing fixture: $fixture" }
+          }
+
       - name: Run tests
-        run: cargo test --locked
+        env:
+          RUST_BACKTRACE: "1"
+        run: cargo test --locked -- --test-threads=1
 
       - name: Build optimized executable
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
@@ -65,6 +78,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Version smoke test failed" }
           & $exe --help
           if ($LASTEXITCODE -ne 0) { throw "Help smoke test failed" }
+          & $exe diff --dcm test-dcms/test1.DCM --dcm test-dcms/test1.DCM --output output/smoke-diff.json
+          if ($LASTEXITCODE -ne 0) { throw "DCM comparison smoke test failed" }
+          $diff = Get-Content output/smoke-diff.json -Raw | ConvertFrom-Json
+          if ($null -eq $diff.summary -or $diff.summary.total -ne 0) { throw "Identical DCM comparison must report zero differences" }
+          & $exe merge test-dcms/test1.DCM --output output/smoke-merged.DCM
+          if ($LASTEXITCODE -ne 0) { throw "DCM writing smoke test failed" }
+          if (!(Test-Path output/smoke-merged.DCM -PathType Leaf) -or (Get-Item output/smoke-merged.DCM).Length -eq 0) { throw "Missing or empty merged DCM" }
 
       - name: Package portable Windows application
         shell: pwsh
